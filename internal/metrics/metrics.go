@@ -1,67 +1,123 @@
 package metrics
 
 import (
-	"fmt"
 	"net/http"
-	"sync/atomic"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
-// Counters are process-wide, following the same "initialise once, call via
-// package functions" rule as the logger.
+const (
+	OutcomeOK    = "ok"
+	OutcomeError = "error"
+
+	// KindPrompt and KindCompletion label anthropic_tokens_total.
+	KindPrompt     = "prompt"
+	KindCompletion = "completion"
+)
+
+// Collectors are process-wide on the default registry, following the same
+// "initialise once, call via package functions" rule as the logger.
 var (
-	requestsTotal    atomic.Int64
-	requestsRejected atomic.Int64
-	jobsTotal        atomic.Int64
-	jobsFailed       atomic.Int64
-	listsCreated     atomic.Int64
-	listsUpdated     atomic.Int64
-	transcriptions   atomic.Int64
-	queueDepth       atomic.Int64
-	errorsTotal      atomic.Int64
+	requestsTotal    = promauto.NewCounter(prometheus.CounterOpts{Name: "todobot_requests_total"})
+	requestsRejected = promauto.NewCounter(prometheus.CounterOpts{Name: "todobot_requests_rejected_total"})
+	jobsTotal        = promauto.NewCounter(prometheus.CounterOpts{Name: "todobot_jobs_total"})
+	jobsFailed       = promauto.NewCounter(prometheus.CounterOpts{Name: "todobot_jobs_failed_total"})
+	listsCreated     = promauto.NewCounter(prometheus.CounterOpts{Name: "todobot_lists_created_total"})
+	listsUpdated     = promauto.NewCounter(prometheus.CounterOpts{Name: "todobot_lists_updated_total"})
+	transcriptions   = promauto.NewCounter(prometheus.CounterOpts{Name: "todobot_transcriptions_total"})
+	queueDepth       = promauto.NewGauge(prometheus.GaugeOpts{Name: "todobot_queue_depth"})
+	errorsTotal      = promauto.NewCounter(prometheus.CounterOpts{Name: "todobot_errors_total"})
+
+	updatesTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "bot_updates_total",
+	}, []string{"handler", "outcome"})
+	updateDuration = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "bot_update_duration_seconds",
+		Buckets: prometheus.DefBuckets,
+	}, []string{"handler"})
+
+	openaiRequests = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "openai_requests_total",
+	}, []string{"operation", "outcome"})
+	openaiDuration = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "openai_request_duration_seconds",
+		Buckets: prometheus.DefBuckets,
+	}, []string{"operation"})
+
+	anthropicRequests = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "anthropic_requests_total",
+	}, []string{"operation", "outcome"})
+	anthropicDuration = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "anthropic_request_duration_seconds",
+		Buckets: prometheus.DefBuckets,
+	}, []string{"operation"})
+	anthropicTokens = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "anthropic_tokens_total",
+	}, []string{"operation", "kind"})
 )
 
 // IncRequest records a request accepted from a user.
-func IncRequest() { requestsTotal.Add(1) }
+func IncRequest() { requestsTotal.Inc() }
 
 // IncRejected records a request turned away by rate limiting or a full queue.
-func IncRejected() { requestsRejected.Add(1) }
+func IncRejected() { requestsRejected.Inc() }
 
 // IncJob records a job that finished and was delivered.
-func IncJob() { jobsTotal.Add(1) }
+func IncJob() { jobsTotal.Inc() }
 
 // IncJobFailed records a job that ended without a delivery.
-func IncJobFailed() { jobsFailed.Add(1) }
+func IncJobFailed() { jobsFailed.Inc() }
 
 // IncListCreated records a list built from scratch.
-func IncListCreated() { listsCreated.Add(1) }
+func IncListCreated() { listsCreated.Inc() }
 
 // IncListUpdated records a list changed by a reply.
-func IncListUpdated() { listsUpdated.Add(1) }
+func IncListUpdated() { listsUpdated.Inc() }
 
 // IncTranscription records a voice message sent for transcription.
-func IncTranscription() { transcriptions.Add(1) }
+func IncTranscription() { transcriptions.Inc() }
 
 // SetQueueDepth publishes how many jobs are waiting for a worker.
-func SetQueueDepth(n int) { queueDepth.Store(int64(n)) }
+func SetQueueDepth(n int) { queueDepth.Set(float64(n)) }
 
 // IncErrors records an error-level event. Called by the logging hook, not
 // directly.
-func IncErrors() { errorsTotal.Add(1) }
+func IncErrors() { errorsTotal.Inc() }
 
-// Handler renders the counters in Prometheus text exposition format. Hand-rolled
-// because a handful of atomics does not justify the client library's weight.
-func Handler() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("content-type", "text/plain; version=0.0.4")
+// ObserveUpdate records one handled Telegram update.
+func ObserveUpdate(handler string, start time.Time, err error) {
+	updatesTotal.WithLabelValues(handler, outcome(err)).Inc()
+	updateDuration.WithLabelValues(handler).Observe(time.Since(start).Seconds())
+}
 
-		fmt.Fprintf(w, "# TYPE todobot_requests_total counter\ntodobot_requests_total %d\n", requestsTotal.Load())
-		fmt.Fprintf(w, "# TYPE todobot_requests_rejected_total counter\ntodobot_requests_rejected_total %d\n", requestsRejected.Load())
-		fmt.Fprintf(w, "# TYPE todobot_jobs_total counter\ntodobot_jobs_total %d\n", jobsTotal.Load())
-		fmt.Fprintf(w, "# TYPE todobot_jobs_failed_total counter\ntodobot_jobs_failed_total %d\n", jobsFailed.Load())
-		fmt.Fprintf(w, "# TYPE todobot_lists_created_total counter\ntodobot_lists_created_total %d\n", listsCreated.Load())
-		fmt.Fprintf(w, "# TYPE todobot_lists_updated_total counter\ntodobot_lists_updated_total %d\n", listsUpdated.Load())
-		fmt.Fprintf(w, "# TYPE todobot_transcriptions_total counter\ntodobot_transcriptions_total %d\n", transcriptions.Load())
-		fmt.Fprintf(w, "# TYPE todobot_queue_depth gauge\ntodobot_queue_depth %d\n", queueDepth.Load())
-		fmt.Fprintf(w, "# TYPE todobot_errors_total counter\ntodobot_errors_total %d\n", errorsTotal.Load())
-	})
+// ObserveOpenAI records one OpenAI call.
+func ObserveOpenAI(operation string, start time.Time, err error) {
+	openaiRequests.WithLabelValues(operation, outcome(err)).Inc()
+	openaiDuration.WithLabelValues(operation).Observe(time.Since(start).Seconds())
+}
+
+// ObserveAnthropic records one Claude call.
+func ObserveAnthropic(operation string, start time.Time, err error) {
+	anthropicRequests.WithLabelValues(operation, outcome(err)).Inc()
+	anthropicDuration.WithLabelValues(operation).Observe(time.Since(start).Seconds())
+}
+
+// AddAnthropicTokens records the usage reported by a Claude response.
+func AddAnthropicTokens(operation string, prompt, completion int64) {
+	anthropicTokens.WithLabelValues(operation, KindPrompt).Add(float64(prompt))
+	anthropicTokens.WithLabelValues(operation, KindCompletion).Add(float64(completion))
+}
+
+// Handler renders every registered collector in Prometheus text format.
+func Handler() http.Handler { return promhttp.Handler() }
+
+func outcome(err error) string {
+	if err != nil {
+		return OutcomeError
+	}
+
+	return OutcomeOK
 }

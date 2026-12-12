@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/arvlas/todo-bot/internal/domain"
+	"github.com/arvlas/todo-bot/internal/metrics"
 )
 
 const (
@@ -26,6 +27,8 @@ const (
 	// cosmetic: the API picks its decoder from it, and Telegram voice messages
 	// are OGG/Opus.
 	audioFileName = "voice.ogg"
+	// operationTranscribe labels this client's calls in the OpenAI metrics.
+	operationTranscribe = "transcribe"
 	// maxErrorBody caps how much of a failed response is read into an error.
 	maxErrorBody = 2000
 )
@@ -56,6 +59,23 @@ func New(apiKey, model, baseURL string) *Client {
 // Transcribe returns the words in an OGG/Opus voice message, or
 // domain.ErrNoSpeech when there are none.
 func (c *Client) Transcribe(ctx context.Context, audio []byte) (string, error) {
+	start := time.Now()
+	raw, err := c.request(ctx, audio)
+	metrics.ObserveOpenAI(operationTranscribe, start, err)
+	if err != nil {
+		return "", err
+	}
+
+	text := strings.TrimSpace(raw)
+	if text == "" {
+		return "", domain.ErrNoSpeech
+	}
+
+	return text, nil
+}
+
+// request uploads the audio and returns the transcript as the API sent it.
+func (c *Client) request(ctx context.Context, audio []byte) (string, error) {
 	body := &bytes.Buffer{}
 	form := multipart.NewWriter(body)
 
@@ -104,10 +124,5 @@ func (c *Client) Transcribe(ctx context.Context, audio []byte) (string, error) {
 		return "", fmt.Errorf("decode transcription: %w", err)
 	}
 
-	text := strings.TrimSpace(decoded.Text)
-	if text == "" {
-		return "", domain.ErrNoSpeech
-	}
-
-	return text, nil
+	return decoded.Text, nil
 }

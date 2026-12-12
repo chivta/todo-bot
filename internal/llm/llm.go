@@ -6,17 +6,22 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/anthropics/anthropic-sdk-go"
 	"github.com/anthropics/anthropic-sdk-go/option"
 
 	"github.com/arvlas/todo-bot/internal/domain"
+	"github.com/arvlas/todo-bot/internal/metrics"
 )
 
 // maxTokens caps one reply. A list long enough to exceed this is longer than
 // anyone will act on, and the cap keeps a runaway response from costing real
 // money.
 const maxTokens = 4000
+
+// operationComplete labels this client's calls in the Anthropic metrics.
+const operationComplete = "complete"
 
 // Client builds and edits lists. It holds no conversation state: an edit is one
 // call carrying the current list, which keeps every request the same size no
@@ -58,6 +63,7 @@ func (c *Client) Update(ctx context.Context, list domain.List, message string) (
 
 // complete runs one request and parses the list out of it.
 func (c *Client) complete(ctx context.Context, prompt string) (domain.List, error) {
+	start := time.Now()
 	resp, err := c.api.Messages.New(ctx, anthropic.MessageNewParams{
 		Model:     anthropic.Model(c.model),
 		MaxTokens: maxTokens,
@@ -71,9 +77,11 @@ func (c *Client) complete(ctx context.Context, prompt string) (domain.List, erro
 			anthropic.NewUserMessage(anthropic.NewTextBlock(prompt)),
 		},
 	})
+	metrics.ObserveAnthropic(operationComplete, start, err)
 	if err != nil {
 		return domain.List{}, fmt.Errorf("claude request: %w", err)
 	}
+	metrics.AddAnthropicTokens(operationComplete, resp.Usage.InputTokens, resp.Usage.OutputTokens)
 
 	var reply strings.Builder
 	for _, block := range resp.Content {

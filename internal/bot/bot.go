@@ -72,6 +72,8 @@ func New(token, apiURL string, allowedUsers []int64) (*Bot, error) {
 func (b *Bot) Run(ctx context.Context, jobs submitter) error {
 	b.jobs = jobs
 
+	b.bot.Use(observe)
+
 	b.bot.Handle("/start", b.handleStart)
 	b.bot.Handle("/help", b.handleStart)
 	b.bot.Handle(tele.OnText, b.handleText)
@@ -209,4 +211,29 @@ func allowList(ids []int64) map[int64]bool {
 	}
 
 	return allowed
+}
+
+// observe records every handled update, labelled by its kind. The kind is a
+// fixed set of names so the label stays low-cardinality.
+func observe(next tele.HandlerFunc) tele.HandlerFunc {
+	return func(c tele.Context) error {
+		start := time.Now()
+		err := next(c)
+		metrics.ObserveUpdate(updateKind(c), start, err)
+
+		return err
+	}
+}
+
+func updateKind(c tele.Context) string {
+	switch {
+	case c.Callback() != nil:
+		return "callback"
+	case c.Message() != nil && c.Message().Voice != nil:
+		return "voice"
+	case strings.HasPrefix(c.Text(), "/"):
+		return "command"
+	default:
+		return "text"
+	}
 }
