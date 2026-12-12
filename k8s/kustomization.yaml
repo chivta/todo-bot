@@ -12,3 +12,5 @@ resources:
   - bot/pvc.yaml
   - bot/deployment.yaml
   - bot/service-monitor.yaml
+  - monitoring/prometheusrule.yaml
+  - monitoring/dashboard.yaml

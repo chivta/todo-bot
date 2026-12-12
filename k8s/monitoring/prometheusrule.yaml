@@ -1,0 +1,44 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: todobot
+  namespace: todobot
+  labels:
+    app: todobot
+spec:
+  groups:
+    - name: todobot
+      rules:
+        - alert: TodobotHandlerErrorsHigh
+          expr: |
+            sum(rate(bot_updates_total{namespace="todobot", outcome="error"}[15m]))
+              / sum(rate(bot_updates_total{namespace="todobot"}[15m])) > 0.2
+            and sum(increase(bot_updates_total{namespace="todobot"}[15m])) >= 5
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "todobot: багато помилок в обробниках"
+            description: "Понад 20% апдейтів todobot завершуються помилкою за останні 15 хвилин."
+        - alert: TodobotOpenAIErrorsHigh
+          expr: |
+            sum(rate(openai_requests_total{namespace="todobot", outcome="error"}[15m]))
+              / sum(rate(openai_requests_total{namespace="todobot"}[15m])) > 0.3
+            and sum(increase(openai_requests_total{namespace="todobot"}[15m])) >= 3
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "todobot: багато помилок OpenAI"
+            description: "Понад 30% запитів todobot до OpenAI завершуються помилкою за останні 15 хвилин."
+        - alert: TodobotAnthropicErrorsHigh
+          expr: |
+            sum(rate(anthropic_requests_total{namespace="todobot", outcome="error"}[15m]))
+              / sum(rate(anthropic_requests_total{namespace="todobot"}[15m])) > 0.3
+            and sum(increase(anthropic_requests_total{namespace="todobot"}[15m])) >= 3
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "todobot: багато помилок Claude"
+            description: "Понад 30% запитів todobot до Claude завершуються помилкою за останні 15 хвилин."
